@@ -382,7 +382,7 @@ class Watch:
         t = time.monotonic()
         seen = {}
         for pid, p in procs.items():
-            if p["uid"] != UID or not is_session(p, procs):
+            if p["uid"] != UID or not is_session(p, procs) or in_user_service(pid):
                 continue
             kids = [x for x in tree(procs, pid) if x in procs]
             cpu = sum(procs[x]["cpu"] for x in kids)
@@ -437,7 +437,7 @@ class Watch:
 
     def stop_emulator(self, procs):
         for pid, p in procs.items():
-            if p["uid"] == UID and p["comm"].startswith("qemu-system"):
+            if p["uid"] == UID and p["comm"].startswith("qemu-system") and not in_user_service(pid):
                 root = pid
                 par = procs.get(p["ppid"])
                 if par and par["comm"] == "emulator":
@@ -448,7 +448,7 @@ class Watch:
     def kill_heaviest_job(self, procs):
         cands = []
         for pid, p in procs.items():
-            if p["uid"] != UID or pid == ME or not is_heavy_job(p):
+            if p["uid"] != UID or pid == ME or not is_heavy_job(p) or in_user_service(pid):
                 continue
             par = procs.get(p["ppid"])
             if par and is_heavy_job(par):
