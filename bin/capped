@@ -1,0 +1,24 @@
+#!/bin/sh
+# capped: run a heavy command (flutter/gradle build, render, emulator) in its own memory-capped
+# systemd scope. MemoryHigh throttles it instead of letting RAM and swap fill; MemoryMax is the
+# hard stop. It also keeps the job out of your terminal's or the Claude app's scope, so a runaway
+# build cannot take every session down with it.
+#
+#   capped flutter build apk
+#   CAP_HIGH=3G CAP_MAX=4G capped ffmpeg -i in.mp4 out.webm
+#
+# While the job runs it holds the "performance" power profile (power-profiles-daemon), only on
+# mains power and only if that profile is not already active. CAP_PERF=0 skips it.
+on_mains=1
+for s in /sys/class/power_supply/*; do
+  [ "$(cat "$s/type" 2>/dev/null)" = Mains ] || continue
+  on_mains="$(cat "$s/online" 2>/dev/null || echo 1)"
+  [ "$on_mains" = 1 ] && break
+done
+[ "$on_mains" = 1 ] || export CAP_PERF="${CAP_PERF:-0}"
+command -v powerprofilesctl >/dev/null 2>&1 || export CAP_PERF=0
+[ "$(powerprofilesctl get 2>/dev/null)" = performance ] && export CAP_PERF=0
+exec systemd-run --user --scope -q \
+  -p MemoryHigh="${CAP_HIGH:-5G}" -p MemoryMax="${CAP_MAX:-7G}" \
+  -p CPUWeight="${CAP_CPU:-50}" -p IOWeight="${CAP_IO:-50}" -- \
+  sh -c 'if [ "${CAP_PERF:-1}" = 1 ]; then exec powerprofilesctl launch -p performance --reason capped -- "$@"; else exec "$@"; fi' capped "$@"

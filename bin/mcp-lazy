@@ -1,0 +1,226 @@
+#!/usr/bin/python3 -I
+"""mcp-lazy <server command...>: start an MCP stdio server only when it is really used.
+
+Every Claude Code session starts every configured MCP server just to read its tool list.
+Measured 8 Dec 2026: `dart mcp-server` holds 98 MB and `very_good mcp` 147 MB per session,
+even when no tool is ever called; behind mcp-lazy each holds 18 MB until first use.
+Design taken from tkukushkin/lazy-mcp and developit/mcp-later:
+
+  dormant  initialize and the */list requests are answered from a cache keyed by the
+           command line; ping is answered here; client notifications are dropped.
+  live     the first other request (a tools/call) starts the real server, replays the
+           client's initialize, refreshes the cached lists, forwards the request, then
+           pipes both ways until the client hangs up.
+
+No cache yet (first run, or older than MCP_LAZY_MAX_AGE_DAYS, default 7) means the server
+starts at once and the cache is written from its answers. Cache: ~/.cache/mcp-lazy/.
+Logs go to stderr, which Claude keeps in its MCP logs.
+"""
+import hashlib
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+LISTS = {"tools/list": "tools", "prompts/list": "prompts",
+         "resources/list": "resources", "resources/templates/list": "resources"}
+CACHED = {"initialize", *LISTS}
+DISCOVER = "server/discover"   # newer clients (Claude Code 2.1) probe with this before initialize;
+                               # its whole reply is cached, error included
+
+command = sys.argv[1:]
+if command[:1] == ["--"]:
+    command = command[1:]
+if not command:
+    sys.exit("usage: mcp-lazy <server command> [args...]")
+
+cache_dir = Path(os.environ.get("MCP_LAZY_CACHE_DIR") or Path.home() / ".cache" / "mcp-lazy")
+cache_path = cache_dir / (hashlib.sha256(json.dumps(command).encode()).hexdigest()[:32] + ".json")
+max_age = float(os.environ.get("MCP_LAZY_MAX_AGE_DAYS", "7")) * 86400
+out = sys.stdout.buffer
+
+
+def log(text: str) -> None:
+    print(f"mcp-lazy[{command[0]}]: {text}", file=sys.stderr, flush=True)
+
+
+def load_cache() -> dict:
+    try:
+        if time.time() - cache_path.stat().st_mtime > max_age:
+            return {}
+        data = json.loads(cache_path.read_text())
+        return data if isinstance(data, dict) and "initialize" in data else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_cache(data: dict) -> None:
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        tmp = cache_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data))
+        tmp.replace(cache_path)
+    except OSError as exc:
+        log(f"cache not saved: {exc}")
+
+
+def parse(line: bytes):
+    try:
+        msg = json.loads(line)
+    except ValueError:
+        return None
+    return msg if isinstance(msg, dict) else None
+
+
+def reply(msg_id, result) -> None:
+    out.write(json.dumps({"jsonrpc": "2.0", "id": msg_id, "result": result}).encode() + b"\n")
+    out.flush()
+
+
+cache = load_cache()
+client_init = None
+trigger = None
+for line in sys.stdin.buffer:
+    msg = parse(line)
+    if msg is None:
+        continue
+    method, msg_id = msg.get("method"), msg.get("id")
+    if method == "initialize":
+        client_init = msg.get("params")
+    if cache:
+        if method == DISCOVER and DISCOVER in cache and msg_id is not None:
+            out.write(json.dumps({"jsonrpc": "2.0", "id": msg_id, **cache[DISCOVER]}).encode() + b"\n")
+            out.flush()
+            continue
+        if method in CACHED and method in cache and msg_id is not None:
+            reply(msg_id, cache[method])
+            continue
+        if method == "ping" and msg_id is not None:
+            reply(msg_id, {})
+            continue
+        caps = cache["initialize"].get("capabilities", {})
+        if method in LISTS and LISTS[method] not in caps and msg_id is not None:
+            out.write(json.dumps({"jsonrpc": "2.0", "id": msg_id, "error": {
+                "code": -32601, "message": f"Method not found: {method}"}}).encode() + b"\n")
+            out.flush()                        # what the real server says for a capability it lacks
+            continue
+        if method and msg_id is None:          # notifications need no server yet
+            continue
+    trigger = (line, msg)
+    break
+
+if trigger is None:                            # client left before using the server
+    sys.exit(0)
+
+# ---- live: start the real server --------------------------------------------------
+import subprocess  # noqa: E402  (only paid for when the server is really needed)
+import threading  # noqa: E402
+
+log(f"starting server for {trigger[1].get('method')}")
+try:
+    proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+except OSError as exc:
+    log(f"cannot start: {exc}")
+    if trigger[1].get("id") is not None:
+        out.write(json.dumps({"jsonrpc": "2.0", "id": trigger[1]["id"],
+                              "error": {"code": -32603, "message": str(exc)}}).encode() + b"\n")
+        out.flush()
+    sys.exit(1)
+
+out_lock = threading.Lock()
+pending = {}                                   # client request id -> method
+internal = {}                                  # our replay request id -> method
+init_done = threading.Event()
+fresh = dict(cache)
+
+
+def to_client(raw: bytes) -> None:
+    with out_lock:
+        out.write(raw if raw.endswith(b"\n") else raw + b"\n")
+        out.flush()
+
+
+def to_server(raw: bytes) -> None:
+    try:
+        proc.stdin.write(raw if raw.endswith(b"\n") else raw + b"\n")
+        proc.stdin.flush()
+    except (BrokenPipeError, OSError):
+        pass
+
+
+def track(msg: dict) -> None:
+    if msg.get("method") and msg.get("id") is not None:
+        pending[json.dumps(msg["id"])] = msg["method"]
+
+
+def server_pump() -> None:
+    for raw in proc.stdout:
+        msg = parse(raw)
+        if msg is not None and not msg.get("method") and "id" in msg:
+            key = json.dumps(msg["id"])
+            if key in internal:                # an answer to our replay: keep it from the client
+                method = internal.pop(key)
+                if "result" in msg:
+                    fresh[method] = msg["result"]
+                    save_cache(fresh)
+                if method == "initialize":
+                    init_done.set()
+                continue
+            method = pending.pop(key, None)
+            if method == DISCOVER:
+                fresh[DISCOVER] = {k: msg[k] for k in ("result", "error") if k in msg}
+                save_cache(fresh)
+            elif method in CACHED and "result" in msg:
+                fresh[method] = msg["result"]
+                save_cache(fresh)
+        to_client(raw)
+    init_done.set()
+    with out_lock:
+        out.flush()
+    os._exit(0)                                # server gone: let the client see it closed
+
+
+def fetch_lists() -> None:
+    """Ask the server for every list it advertises, so the next dormant start has them all."""
+    caps = (fresh.get("initialize") or {}).get("capabilities", {})
+    for method, cap in LISTS.items():
+        if cap in caps:
+            internal[json.dumps(f"mcp-lazy-{method}")] = method
+            to_server(json.dumps({"jsonrpc": "2.0", "id": f"mcp-lazy-{method}", "method": method}).encode())
+
+
+threading.Thread(target=server_pump, daemon=True).start()
+
+trigger_line, trigger_msg = trigger
+# Replay only a handshake the client really finished with us (from the cache). A trigger that
+# comes before initialize (an uncached server/discover) goes through as is, and the client's
+# own initialize follows it; replaying here as well made the server see two.
+replayed = bool(cache) and client_init is not None and trigger_msg.get("method") != "initialize"
+if replayed:
+    # The client finished its handshake with our cached answers: replay it for the server.
+    internal['"mcp-lazy-init"'] = "initialize"
+    to_server(json.dumps({"jsonrpc": "2.0", "id": "mcp-lazy-init", "method": "initialize",
+                          "params": client_init or {"protocolVersion": "2025-06-18",
+                                                    "capabilities": {},
+                                                    "clientInfo": {"name": "mcp-lazy", "version": "1"}}}).encode())
+    if not init_done.wait(60):
+        log("server did not answer initialize in 60 s")
+    to_server(b'{"jsonrpc":"2.0","method":"notifications/initialized"}')
+    fetch_lists()
+
+track(trigger_msg)
+to_server(trigger_line)
+for line in sys.stdin.buffer:
+    msg = parse(line)
+    if msg is not None:
+        track(msg)
+    to_server(line)
+    if not replayed and msg is not None and msg.get("method") == "notifications/initialized":
+        fetch_lists()                          # first run: fill the cache with every list
+
+try:                                           # client hung up: stop the server politely
+    proc.stdin.close()
+    proc.wait(5)
+except Exception:  # noqa: BLE001
+    proc.terminate()

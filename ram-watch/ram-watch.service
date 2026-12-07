@@ -1,0 +1,14 @@
+[Unit]
+Description=ram-watch: hold RAM under a peak (reap orphans; at the peak stop idle Claude Code sessions, then builds)
+
+[Service]
+EnvironmentFile=-%h/.config/ram-watch.conf
+ExecStart=/usr/bin/env python3 @BIN@/ram-watch run --quiet
+Restart=always
+RestartSec=3
+Nice=5
+MemoryMax=120M
+ManagedOOMPreference=avoid
+
+[Install]
+WantedBy=default.target
