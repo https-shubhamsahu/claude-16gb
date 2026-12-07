@@ -19,9 +19,9 @@ Every Claude Code session starts every MCP server you have configured, only to r
 | `dart mcp-server` | 98 MB | 18 MB |
 | `very_good mcp` | 147 MB | 18 MB |
 
-Five sessions with those two servers hold 1.2 GB before you have asked anything. Sessions you forgot about stay open for hours, Gradle daemons linger after the build finishes, and when RAM runs out the kernel's OOM killer picks a process for you, often the session you were typing into.
+Five sessions with those two servers hold 1.2 GB before you've asked anything. Sessions you forgot about stay open for hours, Gradle daemons linger after the build finishes, and when RAM runs out the kernel's OOM killer picks a process for you. It can be the session you're typing into.
 
-`ram-watch` has run on my laptop (16 GB, CachyOS) since 22 Oct 2026. By 7 Dec it had logged:
+I've been running `ram-watch` on my laptop (16 GB, CachyOS) since 22 Oct 2026. By 7 Dec it had logged:
 
 - 46 idle Claude Code sessions stopped
 - 100 idle Gradle and Kotlin daemons cleared
@@ -45,7 +45,7 @@ cd claude-16gb
 ./install.sh
 ```
 
-Needs Linux with a systemd user session and Python 3.8 or newer. `capped` also needs cgroup v2, which current Ubuntu, Fedora, Debian and Arch use by default. The tools go to `~/.local/bin`.
+You'll need Linux with a systemd user session and Python 3.8 or newer. `capped` also needs cgroup v2, which current Ubuntu, Fedora, Debian and Arch use by default. The tools go to `~/.local/bin`.
 
 `./install.sh --uninstall` stops the service and removes the files. `./install.sh --no-start` installs without starting anything.
 
@@ -63,7 +63,7 @@ RAM 8.5 GB in use, peak 15.1 GB (of 16.4)   swap 21%   psi some/full 0.00/0.00  
 | peak minus 1 GB | Checks every 2 s instead of every 10 s |
 | peak | Stops one thing at a time until RAM is back under: the session idle longest, then the emulator, then the heaviest build |
 
-A session counts as idle after 10 minutes with its whole process tree under 3% of one core and no tool, background job or dev server running. It is never stopped while it works.
+A session counts as idle after 10 minutes with its whole process tree under 3% of one core and no tool, background job or dev server running. It's never stopped while it's working.
 
 How a stopped session comes back:
 - **Desktop app:** the session shows as stopped. Send it a message and it resumes with its history.
@@ -71,7 +71,7 @@ How a stopped session comes back:
 
 Never touched: the Claude desktop app itself, a working session, sessions started with `--channels`, Claude Code's background daemon, systemd services you set up, other users' processes, your terminal, browser, desktop and audio.
 
-Every action goes to `~/.local/state/ram-watch/alerts.log`, and a list of the biggest memory users goes to `snapshots.log` when RAM is near the peak. To see what it would do without stopping anything, run `ram-watch run --dry`.
+Every action goes to `~/.local/state/ram-watch/alerts.log`, and a list of the biggest memory users goes to `snapshots.log` when RAM is near the peak. To see what it'd do without stopping anything, run `ram-watch run --dry`.
 
 Settings go in `~/.config/ram-watch.conf`:
 
@@ -101,7 +101,7 @@ The first time, it starts the server and saves its answers to `initialize` and t
 
 Limits:
 - The first tool call in a session waits while the server starts.
-- The cache is keyed by the command line. A server that lists different tools depending on the folder it starts in will show the list from its last run.
+- The cache is keyed by the command line. If a server lists different tools depending on the folder it starts in, you'll see the list from its last run.
 
 ## capped
 
