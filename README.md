@@ -76,9 +76,12 @@ Every action goes to `~/.local/state/ram-watch/alerts.log`, and a list of the bi
 Settings go in `~/.config/ram-watch.conf`:
 
 ```bash
-RAM_WATCH_PEAK_GB=14           # default: 92% of RAM
-RAM_WATCH_IDLE_MIN=20          # default: 10
-RAM_WATCH_HEAVY=cargo build,blender   # extra words that mark a heavy job
+# peak in GB (default: 92% of RAM)
+RAM_WATCH_PEAK_GB=14
+# minutes idle before a session may be stopped (default: 10)
+RAM_WATCH_IDLE_MIN=20
+# extra command-line words that mark a heavy job
+RAM_WATCH_HEAVY=cargo build,blender
 ```
 
 Then run `systemctl --user restart ram-watch`.

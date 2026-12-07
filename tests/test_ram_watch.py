@@ -31,6 +31,11 @@ class RamWatchTest(unittest.TestCase):
         self.assertEqual((rw.PEAK_GB, rw.FAST_GB, rw.TIDY_GB), (7.5, 6.5, 5.5))
         self.assertEqual([rw.level_for(x) for x in (5.0, 5.6, 6.6, 7.5)], [0, 1, 2, 3])
 
+    def test_trailing_comment_in_setting_is_ignored(self):
+        rw = load(RAM_WATCH_PEAK_GB="14   # default: 92% of RAM", RAM_WATCH_HEAVY="cargo build # rust")
+        self.assertEqual(rw.PEAK_GB, 14.0)
+        self.assertEqual(rw.HEAVY_WORDS, ("cargo build",))
+
     def test_default_peak_is_92_percent(self):
         rw = load(RAM_WATCH_PEAK_GB="")
         self.assertAlmostEqual(rw.PEAK_GB, round(rw._mem_total_gb() * 0.92, 1))

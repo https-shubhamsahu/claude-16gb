@@ -34,15 +34,21 @@ import sys
 import time
 
 
+def _env(name):
+    """A setting without any trailing '# comment' (systemd's EnvironmentFile keeps those)."""
+    return os.environ.get(name, "").split("#", 1)[0].strip()
+
+
 def _env_float(name, default):
     try:
-        return float(os.environ.get(name) or default)
+        return float(_env(name) or default)
     except ValueError:
+        print(f"ram-watch: ignoring {name}={_env(name)!r}, using {default:g}", file=sys.stderr)
         return default
 
 
 def _env_words(name):
-    return tuple(w.strip() for w in os.environ.get(name, "").split(",") if w.strip())
+    return tuple(w.strip() for w in _env(name).split(",") if w.strip())
 
 
 def _mem_total_gb():
